@@ -1,6 +1,7 @@
 import cors from "cors";
 import express from "express";
 import { env } from "./config/env.ts";
+import { authenticate } from "./middlewares/authenticate.ts";
 import { errorHandler } from "./middlewares/error-handler.ts";
 import { notFound } from "./middlewares/not-found.ts";
 import { sendSuccess } from "./utils/api-response.ts";
@@ -34,6 +35,11 @@ app.get("/", healthCheck);
 app.get("/health", healthCheck);
 app.get(`${API_PREFIX}/health`, healthCheck);
 app.get(API_PREFIX, healthCheck);
+
+// Auth verification endpoint (protected by signed JWT bearer token + current DB user check).
+app.get(`${API_PREFIX}/auth/me`, authenticate, (req, res) => {
+  res.status(200).json(sendSuccess({ user: req.user }, "Authenticated user"));
+});
 
 // Feature module routes will be mounted here under API_PREFIX.
 

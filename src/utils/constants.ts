@@ -1,8 +1,11 @@
 export const API_PREFIX = "/api/v1";
 
-// Better Auth manages its own collections (user/session/account/verification).
-// Do not create conflicting schemas/indexes for these collections.
+// Better Auth manages its own collections. In this project the user model is named "users".
+// Do not create conflicting schemas/indexes for Better Auth collections.
 export const COLLECTIONS = {
+  // Actual configured model name in caresync-client Better Auth setup.
+  betterAuthUsersModel: "users",
+  // Better Auth default collection names (kept for compatibility/fallbacks).
   betterAuthUsers: "user",
   betterAuthSessions: "session",
   betterAuthAccounts: "account",

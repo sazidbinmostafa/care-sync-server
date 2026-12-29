@@ -1,5 +1,5 @@
 import { type NextFunction, type Request, type Response } from "express";
-import { AppError } from "../utils/app-error.ts";
+import { authenticate } from "./authenticate.ts";
 
 // Placeholder: validate request bodies/params/query with a schema validator (e.g. zod) when added.
 export function validateRequest(_schema: unknown) {
@@ -8,6 +8,6 @@ export function validateRequest(_schema: unknown) {
   };
 }
 
-export function ensureAuthenticated(_req: Request, _res: Response, next: NextFunction): void {
-  next(new AppError(501, "Authentication middleware not implemented"));
+export function ensureAuthenticated(req: Request, res: Response, next: NextFunction): void {
+  void authenticate(req, res, next);
 }
