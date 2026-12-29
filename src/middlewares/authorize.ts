@@ -1,6 +1,6 @@
-import { NextFunction, Request, Response } from "express";
-import { AppError } from "../utils/app-error";
-import { AuthUser } from "./authenticate";
+import { type NextFunction, type Request, type Response } from "express";
+import { AppError } from "../utils/app-error.ts";
+import { type AuthUser } from "./authenticate.ts";
 
 export function authorize(...allowedRoles: AuthUser["role"][]) {
   return (req: Request, _res: Response, next: NextFunction): void => {

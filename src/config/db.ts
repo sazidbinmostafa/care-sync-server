@@ -1,10 +1,10 @@
 import { Db, MongoClient } from "mongodb";
-import { env } from "./env";
+import { env } from "./env.ts";
 
 let client: MongoClient | null = null;
 let db: Db | null = null;
 
-export async function connectDb(): Promise<Db> {
+export async function connectDB(): Promise<Db> {
   if (db) return db;
   if (!env.mongoUri) {
     throw new Error("MONGODB_URI is not configured.");
@@ -12,18 +12,18 @@ export async function connectDb(): Promise<Db> {
 
   client = new MongoClient(env.mongoUri);
   await client.connect();
-  db = client.db(env.databaseName);
+  db = client.db(env.database);
   return db;
 }
 
-export function getDb(): Db {
+export function getDB(): Db {
   if (!db) {
-    throw new Error("Database not connected. Call connectDb() first.");
+    throw new Error("Database not connected. Call connectDB() first.");
   }
   return db;
 }
 
-export async function disconnectDb(): Promise<void> {
+export async function disconnectDB(): Promise<void> {
   if (client) {
     await client.close();
   }

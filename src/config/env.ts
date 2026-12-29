@@ -1,21 +1,54 @@
 import "dotenv/config";
 
-export const env = {
-  nodeEnv: process.env.NODE_ENV ?? "development",
-  port: Number(process.env.PORT ?? 5000),
-  clientUrl: process.env.CLIENT_URL ?? "http://localhost:3000",
-  mongoUri: process.env.MONGODB_URI ?? "",
-  databaseName: process.env.DATABASE_NAME ?? "CareSync",
-  // Auth Choice A: Better Auth runs on frontend; backend verifies signed JWT/API tokens.
-  betterAuthSecret: process.env.BETTER_AUTH_SECRET ?? "",
-  betterAuthUrl: process.env.BETTER_AUTH_URL ?? "http://localhost:3000",
-  sslStoreId: process.env.SSL_STORE_ID ?? "",
-  sslStorePassword: process.env.SSL_STORE_PASSWORD ?? "",
-  sslIsLive: process.env.SSL_IS_LIVE === "true",
-  geminiApiKey: process.env.GEMINI_API_KEY ?? "",
-};
+function readEnv(name: string): string | undefined {
+  const value = process.env[name];
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
 
-export function assertRequiredEnvForRuntime(): void {
-  // Keep startup flexible for early scaffolding; enforce strictly per feature.
-  // When auth-protected API routes are enabled, require BETTER_AUTH_SECRET.
+function parsePort(value: string | undefined, fallback: number): number {
+  if (!value) return fallback;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error(`Invalid PORT value "${value}". Expected an integer between 1 and 65535.`);
+  }
+  return parsed;
+}
+
+function parseBoolean(value: string | undefined, fallback = false): boolean {
+  if (!value) return fallback;
+  const normalized = value.toLowerCase();
+  if (normalized === "true" || normalized === "1") return true;
+  if (normalized === "false" || normalized === "0") return false;
+  throw new Error(`Invalid boolean value "${value}". Expected true/false or 1/0.`);
+}
+
+const nodeEnv = readEnv("NODE_ENV") ?? "development";
+const port = parsePort(readEnv("PORT"), 5000);
+const clientUrl = readEnv("CLIENT_URL") ?? "http://localhost:3000";
+// Support both names: .env.example uses DATABASE_NAME; existing local .env may use DATABASE.
+const database = readEnv("DATABASE_NAME") ?? readEnv("DATABASE") ?? "CareSync";
+
+export const env = {
+  nodeEnv,
+  port,
+  clientUrl,
+  mongoUri: readEnv("MONGODB_URI") ?? "",
+  database,
+  // Auth Choice A: Better Auth runs on frontend; backend verifies signed JWT/API tokens.
+  betterAuthSecret: readEnv("BETTER_AUTH_SECRET") ?? "",
+  betterAuthUrl: readEnv("BETTER_AUTH_URL") ?? "http://localhost:3000",
+  sslStoreId: readEnv("SSL_STORE_ID") ?? "",
+  sslStorePassword: readEnv("SSL_STORE_PASSWORD") ?? "",
+  sslIsLive: parseBoolean(readEnv("SSL_IS_LIVE"), false),
+  geminiApiKey: readEnv("GEMINI_API_KEY") ?? "",
+} as const;
+
+export function validateEnv(): void {
+  // Accessing/parsing env above already validates PORT/boolean formats.
+  // Keep runtime requirements minimal for the scaffold; feature modules can enforce their own env.
+  if (!env.clientUrl) {
+    throw new Error("CLIENT_URL is not configured.");
+  }
 }

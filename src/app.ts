@@ -1,10 +1,10 @@
 import cors from "cors";
 import express from "express";
-import { env } from "./config/env";
-import { errorHandler } from "./middlewares/error-handler";
-import { notFound } from "./middlewares/not-found";
-import { sendSuccess } from "./utils/api-response";
-import { API_PREFIX } from "./utils/constants";
+import { env } from "./config/env.ts";
+import { errorHandler } from "./middlewares/error-handler.ts";
+import { notFound } from "./middlewares/not-found.ts";
+import { sendSuccess } from "./utils/api-response.ts";
+import { API_PREFIX } from "./utils/constants.ts";
 
 export const app = express();
 
@@ -17,7 +17,7 @@ app.use(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-const health = (_req: express.Request, res: express.Response) => {
+const healthCheck = (_req: express.Request, res: express.Response) => {
   res.status(200).json(
     sendSuccess(
       {
@@ -30,8 +30,10 @@ const health = (_req: express.Request, res: express.Response) => {
   );
 };
 
-app.get("/health", health);
-app.get(`${API_PREFIX}/health`, health);
+app.get("/", healthCheck);
+app.get("/health", healthCheck);
+app.get(`${API_PREFIX}/health`, healthCheck);
+app.get(API_PREFIX, healthCheck);
 
 // Feature module routes will be mounted here under API_PREFIX.
 
