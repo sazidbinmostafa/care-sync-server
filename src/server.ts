@@ -5,14 +5,9 @@ import { env, validateEnv } from "./config/env.ts";
 async function bootstrap(): Promise<void> {
   validateEnv();
 
-  let dbConnected = false;
-  if (env.mongoUri) {
-    await connectDB();
-    dbConnected = true;
-    console.log(`[caresync-server] connected to MongoDB database "${env.database}"`);
-  } else {
-    console.warn("[caresync-server] MONGODB_URI is not configured; starting without database connection");
-  }
+  // Connect to MongoDB before accepting HTTP requests.
+  await connectDB();
+  console.log(`[caresync-server] connected to MongoDB database "${env.database}"`);
 
   const server = app.listen(env.port, () => {
     console.log(`[caresync-server] listening on http://localhost:${env.port}`);
@@ -22,9 +17,7 @@ async function bootstrap(): Promise<void> {
     console.log(`[caresync-server] received ${signal}, shutting down`);
     server.close(async () => {
       try {
-        if (dbConnected) {
-          await disconnectDB();
-        }
+        await disconnectDB();
         process.exit(0);
       } catch (error) {
         console.error("[caresync-server] shutdown failed", error);
