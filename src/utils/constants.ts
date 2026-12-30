@@ -16,6 +16,7 @@ export const COLLECTIONS = {
   appointments: "appointments",
   payments: "payments",
   reviews: "reviews",
+  savedDoctors: "savedDoctors",
   aiConversations: "aiConversations",
 } as const;
 

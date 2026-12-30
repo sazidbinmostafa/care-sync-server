@@ -103,6 +103,9 @@ async function ensureIndexes(database: Db): Promise<void> {
     { key: { paymentId: 1 }, unique: true, sparse: true, name: "uniq_appointments_paymentId" },
     { key: { slotId: 1 }, unique: true, sparse: true, name: "uniq_appointments_slotId" },
     { key: { status: 1, createdAt: -1 }, name: "appointments_status_createdAt" },
+    // Admin/operator listing and monthly volume aggregations scoped by doctor.
+    { key: { doctorId: 1, createdAt: -1 }, name: "appointments_doctorId_createdAt" },
+    { key: { appointmentDate: 1, status: 1 }, name: "appointments_appointmentDate_status" },
   ]);
 
   await database.collection(COLLECTIONS.payments).createIndexes([
@@ -111,6 +114,8 @@ async function ensureIndexes(database: Db): Promise<void> {
     { key: { appointmentId: 1 }, unique: true, name: "uniq_payments_appointmentId" },
     { key: { patientId: 1, createdAt: -1 }, name: "payments_patientId_createdAt" },
     { key: { status: 1, createdAt: -1 }, name: "payments_status_createdAt" },
+    // Operator revenue analytics scoped by doctor and payment status.
+    { key: { doctorId: 1, status: 1, createdAt: -1 }, name: "payments_doctorId_status_createdAt" },
   ]);
 
   await database.collection(COLLECTIONS.reviews).createIndexes([
@@ -118,6 +123,14 @@ async function ensureIndexes(database: Db): Promise<void> {
     { key: { appointmentId: 1 }, unique: true, name: "uniq_reviews_appointmentId" },
     { key: { doctorId: 1, createdAt: -1 }, name: "reviews_doctorId_createdAt" },
     { key: { patientId: 1, createdAt: -1 }, name: "reviews_patientId_createdAt" },
+    // Supports per-doctor rating aggregation lookups.
+    { key: { doctorId: 1, rating: 1 }, name: "reviews_doctorId_rating" },
+  ]);
+
+  await database.collection(COLLECTIONS.savedDoctors).createIndexes([
+    // Prevent duplicate saved specialists per patient (enforced atomically by MongoDB).
+    { key: { patientId: 1, doctorId: 1 }, unique: true, name: "uniq_savedDoctors_patientId_doctorId" },
+    { key: { patientId: 1, createdAt: -1 }, name: "savedDoctors_patientId_createdAt" },
   ]);
 
   await database.collection(COLLECTIONS.aiConversations).createIndexes([
