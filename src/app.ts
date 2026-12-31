@@ -23,6 +23,7 @@ app.use(
   cors({
     origin: env.clientUrl,
     credentials: true,
+    exposedHeaders: ["Content-Disposition"],
   }),
 );
 app.use(express.json());
