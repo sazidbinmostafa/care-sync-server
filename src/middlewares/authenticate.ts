@@ -307,12 +307,23 @@ async function findAuthUserById(userId: string): Promise<AuthUser> {
   return toAuthUser(userDoc as Record<string, unknown>);
 }
 
-export async function authenticate(req: Request, _res: Response, next: NextFunction): Promise<void> {
+export async function authenticate(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+): Promise<void> {
+  let stage = "read-token";
+
   try {
     const token = getBearerToken(req);
+
+    stage = "verify-jwt";
     const payload = await verifyBearerJwt(token);
+
+    stage = "find-user";
     const user = await findAuthUserById(String(payload.sub));
 
+    stage = "check-blocked-status";
     if (user.isBlocked) {
       next(new AppError(403, "Forbidden"));
       return;
@@ -321,14 +332,20 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     req.user = user;
     next();
   } catch (error) {
+    console.error("[AUTH DEBUG]", {
+      stage,
+      errorName: error instanceof Error ? error.name : "Unknown",
+      errorMessage: error instanceof Error ? error.message : "Unknown error",
+    });
+
     if (error instanceof AppError) {
       next(error);
       return;
     }
+
     next(unauthorized("Unauthorized"));
   }
 }
-
 export async function optionalAuthenticate(req: Request, _res: Response, next: NextFunction): Promise<void> {
   if (!req.headers.authorization) {
     next();

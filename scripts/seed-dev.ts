@@ -55,7 +55,7 @@ async function main() {
     );
   }
 
-  const betterAuthBase = env.betterAuthUrl || "http://localhost:3000";
+  const betterAuthBase = env.betterAuthUrl;
   const usersCollection = db.collection("users");
 
   const results: Array<{ email: string; role: string; status: string }> = [];
