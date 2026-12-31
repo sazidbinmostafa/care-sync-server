@@ -46,6 +46,9 @@ export const env = {
   sslIsLive: parseBoolean(readEnv("SSL_IS_LIVE"), false),
   geminiApiKey: readEnv("GEMINI_API_KEY") ?? "",
   geminiModel: readEnv("GEMINI_MODEL") ?? "gemini-3.5-flash-lite",
+  groqApiKey: readEnv("GROQ_API_KEY") ?? "",
+  // Production chat model verified at https://console.groq.com/docs/models
+  groqModel: readEnv("GROQ_MODEL") ?? "openai/gpt-oss-120b",
 } as const;
 
 export function validateEnv(): void {

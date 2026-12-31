@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { env } from "../../config/env.ts";
 import {
-  generateGeminiHealthResponse,
-  isGeminiConfigured,
-  type GeminiChatMessage,
-} from "../../integrations/gemini.ts";
+  generateGroqHealthResponse,
+  isGroqConfigured,
+  type GroqChatMessage,
+} from "../../integrations/groq.ts";
 import { AppError } from "../../utils/app-error.ts";
 import { hasControlCharacters } from "../../utils/helpers.ts";
 import { departmentModel } from "../departments/department.model.ts";
@@ -43,12 +43,12 @@ function toConversationDto(doc: AiConversationDocument) {
 export const assistantService = {
   getStatus() {
     return {
-      configured: isGeminiConfigured(),
-      provider: "gemini",
-      model: env.geminiModel || "gemini-3.5-flash-lite",
-      message: isGeminiConfigured()
+      configured: isGroqConfigured(),
+      provider: "groq",
+      model: env.groqModel,
+      message: isGroqConfigured()
         ? "CareSync AI Health Assistant is ready."
-        : "AI Health Assistant is not configured on this server (missing GEMINI_API_KEY).",
+        : "AI Health Assistant is not configured on this server (missing GROQ_API_KEY).",
     };
   },
 
@@ -84,12 +84,14 @@ export const assistantService = {
       .then((docs) => docs.map((d) => d.name).filter(Boolean))
       .catch(() => [] as string[]);
 
-    const history: GeminiChatMessage[] = (existing?.messages ?? []).slice(-10).map((m) => ({
-      role: m.role,
-      text: m.text,
-    }));
+    const history: GroqChatMessage[] = (existing?.messages ?? [])
+      .slice(-10)
+      .map((m) => ({
+        role: m.role === "model" ? "assistant" : "user",
+        text: m.text,
+      }));
 
-    const aiResult = await generateGeminiHealthResponse({
+    const aiResult = await generateGroqHealthResponse({
       history,
       message,
       availableDepartments: activeDepartments,
