@@ -1,6 +1,7 @@
 import cors from "cors";
 import express from "express";
 import { env } from "./config/env.ts";
+import { connectDB } from "./config/db.ts";
 import { authenticate } from "./middlewares/authenticate.ts";
 import { errorHandler } from "./middlewares/error-handler.ts";
 import { notFound } from "./middlewares/not-found.ts";
@@ -26,8 +27,19 @@ app.use(
     exposedHeaders: ["Content-Disposition"],
   }),
 );
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
+// Ensure MongoDB is connected before processing requests.
+app.use(async (_req, _res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 const healthCheck = (_req: express.Request, res: express.Response) => {
   res.status(200).json(
@@ -47,7 +59,7 @@ app.get("/health", healthCheck);
 app.get(`${API_PREFIX}/health`, healthCheck);
 app.get(API_PREFIX, healthCheck);
 
-// Auth verification endpoint (protected by signed JWT bearer token + current DB user check).
+// Auth verification endpoint.
 app.get(`${API_PREFIX}/auth/me`, authenticate, (req, res) => {
   res.status(200).json(sendSuccess({ user: req.user }, "Authenticated user"));
 });
@@ -61,10 +73,8 @@ app.use(`${API_PREFIX}/analytics`, analyticsRouter);
 app.use(`${API_PREFIX}/appointments`, appointmentRouter);
 app.use(`${API_PREFIX}/payments`, paymentRouter);
 app.use(`${API_PREFIX}/assistant`, assistantRouter);
-// Review endpoints: POST /appointments/:appointmentId/reviews and GET /doctors/:doctorId/reviews.
-app.use(API_PREFIX, reviewRouter);
 
-// Feature module routes will be mounted here under API_PREFIX.
+app.use(API_PREFIX, reviewRouter);
 
 app.use(notFound);
 app.use(errorHandler);
