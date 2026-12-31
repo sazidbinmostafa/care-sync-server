@@ -34,5 +34,3 @@ bootstrap().catch((error) => {
   console.error("[caresync-server] startup failed", error);
   process.exit(1);
 });
-
-export default app;

@@ -68,3 +68,5 @@ app.use(API_PREFIX, reviewRouter);
 
 app.use(notFound);
 app.use(errorHandler);
+
+export default app;
