@@ -18,10 +18,6 @@ adminRouter.get("/users/:userId", adminController.getUserById);
 adminRouter.patch("/users/:userId/status", adminController.updateUserStatus);
 adminRouter.put("/users/:userId/status", adminController.updateUserStatus);
 adminRouter.post("/users/:userId/status", adminController.updateUserStatus);
-adminRouter.patch("/users/:userId/role", adminController.updateUserRole);
-adminRouter.put("/users/:userId/role", adminController.updateUserRole);
-adminRouter.post("/users/:userId/role", adminController.updateUserRole);
-
 // Doctor verification management — thin delegation to existing doctor module logic.
 adminRouter.get("/doctors", doctorController.listAdmin);
 adminRouter.get("/doctors/pending", adminController.listPendingDoctors);

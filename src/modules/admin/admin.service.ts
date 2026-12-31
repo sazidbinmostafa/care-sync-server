@@ -257,13 +257,13 @@ export const adminService = {
       ...user,
       doctorProfile: profile
         ? {
-            id: profile._id.toString(),
-            specialization: profile.specialization,
-            department: profile.department,
-            verificationStatus: profile.verificationStatus,
-            status: profile.status,
-            isActive: profile.isActive,
-          }
+          id: profile._id.toString(),
+          specialization: profile.specialization,
+          department: profile.department,
+          verificationStatus: profile.verificationStatus,
+          status: profile.status,
+          isActive: profile.isActive,
+        }
         : null,
     };
   },
@@ -273,37 +273,33 @@ export const adminService = {
     userIdParam: unknown,
     body: unknown,
   ) {
+    if (actor.role !== "admin") {
+      throw new AppError(403, "Only administrators can update user status");
+    }
+
     const userId = validateUserIdParam(userIdParam);
     const record = assertBodyObject(body);
     const isBlocked = parseBlockedFromStatusBody(record);
 
-    if (isBlocked && actor?.id && actor.id === userId) {
-      throw badRequest("You cannot block your own administrator account");
-    }
-
     const updated = await adminModel.runSerializedAdminGuardTransaction(async (session) => {
       const target = await adminModel.findSafeUserById(userId, session);
+
       if (!target) {
         throw new AppError(404, "User not found");
       }
-      const targetOid = getTargetObjectId(target);
-      const targetIdStr = targetOid.toString();
-      const currentlyActive = target.isBlocked !== true;
 
-      if (
-        isBlocked &&
-        target.role === "admin" &&
-        currentlyActive
-      ) {
-        const activeAdmins = await adminModel.countActiveAdmins(session);
-        if (activeAdmins <= 1) {
-          throw badRequest("Cannot block the last active administrator");
-        }
+      // Administrators are protected from both blocking and unblocking.
+      if (target.role === "admin") {
+        throw new AppError(403, "Administrator accounts cannot be modified");
       }
 
+      const targetOid = getTargetObjectId(target);
+      const targetIdStr = targetOid.toString();
+
       const doc = await adminModel.setUserBlocked(targetOid, isBlocked, session);
+
       if (!doc) {
-        throw new AppError(404, "User not found");
+        throw new AppError(403, "User status could not be updated");
       }
 
       if (isBlocked) {
@@ -316,49 +312,5 @@ export const adminService = {
     return toAdminUserDto(updated);
   },
 
-  async updateUserRole(
-    userIdParam: unknown,
-    body: unknown,
-  ) {
-    const userId = validateUserIdParam(userIdParam);
-    const record = assertBodyObject(body);
-
-    if (record.role === undefined || typeof record.role !== "string") {
-      throw badRequest("role is required and must be a string", { field: "role" });
-    }
-    const role = record.role.trim();
-    if (!ROLE_SET.has(role)) {
-      throw badRequest("role must be one of patient, operator, admin", { field: "role" });
-    }
-    const nextRole = role as SupportedRole;
-
-    const updated = await adminModel.runSerializedAdminGuardTransaction(async (session) => {
-      const target = await adminModel.findSafeUserById(userId, session);
-      if (!target) {
-        throw new AppError(404, "User not found");
-      }
-      const targetOid = getTargetObjectId(target);
-      const targetIdStr = targetOid.toString();
-
-      if (target.role === "admin" && target.isBlocked !== true && nextRole !== "admin") {
-        const activeAdmins = await adminModel.countActiveAdmins(session);
-        if (activeAdmins <= 1) {
-          throw badRequest("Cannot demote the last active administrator");
-        }
-      }
-
-      const doc = await adminModel.setUserRole(targetOid, nextRole, session);
-      if (!doc) {
-        throw new AppError(404, "User not found");
-      }
-
-      if (target.role !== nextRole) {
-        await adminModel.revokeUserSessions(targetOid, targetIdStr, session);
-      }
-
-      return doc;
-    });
-
-    return toAdminUserDto(updated);
-  },
+  
 };

@@ -258,31 +258,30 @@ export const adminModel = {
     });
   },
 
-  async setUserBlocked(
-    targetId: ObjectId,
-    isBlocked: boolean,
-    session?: ClientSession,
-  ): Promise<SafeUserDocument | null> {
-    // Only ever touch isBlocked + updatedAt. Never touch Better Auth identity fields.
-    return getPrimaryUsersCollection().findOneAndUpdate(
-      { _id: targetId },
-      { $set: { isBlocked, updatedAt: new Date() } },
-      { returnDocument: "after", projection: SAFE_USER_PROJECTION, ...sessionOptions(session) },
-    );
-  },
-
-  async setUserRole(
-    targetId: ObjectId,
-    role: "patient" | "operator" | "admin",
-    session?: ClientSession,
-  ): Promise<SafeUserDocument | null> {
-    // Only ever touch role + updatedAt. Never touch isBlocked or identity fields.
-    return getPrimaryUsersCollection().findOneAndUpdate(
-      { _id: targetId },
-      { $set: { role, updatedAt: new Date() } },
-      { returnDocument: "after", projection: SAFE_USER_PROJECTION, ...sessionOptions(session) },
-    );
-  },
+  
+async setUserBlocked(
+  targetId: ObjectId,
+  isBlocked: boolean,
+  session?: ClientSession,
+): Promise<SafeUserDocument | null> {
+  return getPrimaryUsersCollection().findOneAndUpdate(
+    {
+      _id: targetId,
+      role: { $in: ["patient", "operator"] },
+    },
+    {
+      $set: {
+        isBlocked,
+        updatedAt: new Date(),
+      },
+    },
+    {
+      returnDocument: "after",
+      projection: SAFE_USER_PROJECTION,
+      ...sessionOptions(session),
+    },
+  );
+},
 
   /**
    * Revokes Better Auth sessions so already-issued session cookies stop working.

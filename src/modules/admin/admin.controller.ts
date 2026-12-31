@@ -57,18 +57,7 @@ export const adminController = {
     }
   },
 
-  async updateUserRole(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      if (!req.user) throw new AppError(401, "Unauthorized");
-      const user = await adminService.updateUserRole(req.params.userId, req.body);
-      res.status(200).json({
-        ...sendSuccess(user, "User role updated successfully"),
-        user,
-      });
-    } catch (error) {
-      next(error);
-    }
-  },
+
 
   async listPendingDoctors(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
