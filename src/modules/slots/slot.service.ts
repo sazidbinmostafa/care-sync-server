@@ -276,7 +276,7 @@ function isTransactionsUnsupportedError(error: unknown): boolean {
  * so simultaneous writers conflict and retry (taking a fresh snapshot after the winner commits),
  * then re-check overlap and mutate atomically.
  */
-async function runSerializedDoctorWrite<T>(
+export async function runSerializedDoctorWrite<T>(
   doctorProfileId: string,
   work: (session?: ClientSession) => Promise<T>,
 ): Promise<T> {

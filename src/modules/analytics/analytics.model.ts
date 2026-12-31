@@ -1,4 +1,4 @@
-import { ObjectId, type Collection, type Document } from "mongodb";
+import { ObjectId, type Collection, type Document, type Filter } from "mongodb";
 import { getDB } from "../../config/db.ts";
 import { COLLECTIONS } from "../../utils/constants.ts";
 import { VERIFIED_PAID_PAYMENT_FILTER } from "../payments/payment.model.ts";
@@ -622,5 +622,50 @@ export const analyticsModel = {
         { $project: { _id: 0, month: "$_id", count: "$count" } },
       ])
       .toArray();
+  },
+
+  async getPublicPlatformStats(blockedUserIds: string[]): Promise<{
+    activeDepartments: number;
+    approvedDoctors: number;
+    totalAppointments: number;
+    completedAppointments: number;
+    totalReviews: number;
+    averageRating: number;
+  }> {
+    const doctorFilter: Filter<Document> = {
+      verificationStatus: "approved",
+      status: "approved",
+      isActive: true,
+      ...(blockedUserIds.length > 0 ? { userId: { $nin: blockedUserIds } } : {}),
+    };
+
+    const [activeDepartments, approvedDoctors, totalAppointments, completedAppointments, reviewRows] =
+      await Promise.all([
+        getCollection(COLLECTIONS.departments).countDocuments({ isActive: true }),
+        getCollection(COLLECTIONS.doctorProfiles).countDocuments(doctorFilter),
+        getCollection(COLLECTIONS.appointments).countDocuments({}),
+        getCollection(COLLECTIONS.appointments).countDocuments({ status: "completed" }),
+        getCollection(COLLECTIONS.reviews)
+          .aggregate<{ _id: null; averageRating: number | null; totalReviews: number }>([
+            {
+              $group: {
+                _id: null,
+                averageRating: { $avg: "$rating" },
+                totalReviews: { $sum: 1 },
+              },
+            },
+          ])
+          .toArray(),
+      ]);
+
+    const reviewRow = reviewRows[0];
+    return {
+      activeDepartments,
+      approvedDoctors,
+      totalAppointments,
+      completedAppointments,
+      totalReviews: Number(reviewRow?.totalReviews ?? 0),
+      averageRating: Number(reviewRow?.averageRating ?? 0),
+    };
   },
 };

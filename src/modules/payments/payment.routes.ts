@@ -5,11 +5,17 @@ import { paymentController } from "./payment.controller.ts";
 
 export const paymentRouter = Router();
 
-// Admin-only read views of payment transactions (payment processing lives in Prompt 12).
-paymentRouter.get("/", authenticate, authorize("admin"), paymentController.listAdminPayments);
+paymentRouter.get("/config", paymentController.getConfig);
+paymentRouter.get("/my", authenticate, authorize("patient"), paymentController.listMine);
 paymentRouter.get(
-  "/:paymentId",
+  "/operator",
   authenticate,
-  authorize("admin"),
-  paymentController.getAdminPaymentById,
+  authorize("operator"),
+  paymentController.listOperator,
 );
+
+// Root list stays admin-only (existing oversight contract).
+paymentRouter.get("/", authenticate, authorize("admin"), paymentController.listAdminPayments);
+
+// Detail: admin any; patient own; operator own doctor profile's (enforced in service).
+paymentRouter.get("/:paymentId", authenticate, paymentController.getById);

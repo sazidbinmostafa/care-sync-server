@@ -166,6 +166,43 @@ export const reviewModel = {
     return getReviewsCollection().countDocuments(filter);
   },
 
+  async getOverallSummaryForDoctors(doctorIds: string[]): Promise<DoctorRatingSummary> {
+    const ids = [...new Set(doctorIds.filter(Boolean))];
+    if (ids.length === 0) return emptyRatingSummary();
+
+    const rows = await getReviewsCollection()
+      .aggregate<RatingGroupRow>([
+        { $match: { doctorId: { $in: ids } } },
+        {
+          $group: {
+            _id: "all",
+            avg: { $avg: "$rating" },
+            total: { $sum: 1 },
+            r1: { $sum: { $cond: [{ $eq: ["$rating", 1] }, 1, 0] } },
+            r2: { $sum: { $cond: [{ $eq: ["$rating", 2] }, 1, 0] } },
+            r3: { $sum: { $cond: [{ $eq: ["$rating", 3] }, 1, 0] } },
+            r4: { $sum: { $cond: [{ $eq: ["$rating", 4] }, 1, 0] } },
+            r5: { $sum: { $cond: [{ $eq: ["$rating", 5] }, 1, 0] } },
+          },
+        },
+      ])
+      .toArray();
+
+    const row = rows[0];
+    if (!row) return emptyRatingSummary();
+    return {
+      average: roundAverage(Number(row.avg ?? 0)),
+      total: Number(row.total ?? 0),
+      distribution: {
+        1: Number(row.r1 ?? 0),
+        2: Number(row.r2 ?? 0),
+        3: Number(row.r3 ?? 0),
+        4: Number(row.r4 ?? 0),
+        5: Number(row.r5 ?? 0),
+      },
+    };
+  },
+
   /**
    * Computes average, total count, and 1-5 star distribution inside MongoDB
    * using aggregation (never loads all reviews into application memory).

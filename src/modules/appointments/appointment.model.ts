@@ -1,8 +1,10 @@
 import {
   ObjectId,
+  type ClientSession,
   type Collection,
   type Filter,
   type Sort,
+  type UpdateFilter,
 } from "mongodb";
 import { getDB } from "../../config/db.ts";
 import { COLLECTIONS } from "../../utils/constants.ts";
@@ -42,9 +44,14 @@ export type AppointmentDocument = {
   consultationType?: string;
   consultationMode?: string;
   reason?: string;
+  cancellationReason?: string;
+  rejectionReason?: string;
+  releasedSlotId?: string;
   createdAt?: Date;
   updatedAt?: Date;
 };
+
+export type AppointmentInsertFields = Omit<AppointmentDocument, "_id" | "createdAt" | "updatedAt">;
 
 export type PatientSummaryRecord = {
   userId: string;
@@ -77,13 +84,33 @@ function getAppointmentsCollection(): Collection<AppointmentDocument> {
   return getDB().collection<AppointmentDocument>(COLLECTIONS.appointments);
 }
 
+function sessionOption(session?: ClientSession) {
+  return session ? { session } : {};
+}
+
 export const appointmentModel = {
+  async insert(
+    fields: AppointmentInsertFields & { _id?: ObjectId },
+    session?: ClientSession,
+  ): Promise<AppointmentDocument> {
+    const now = new Date();
+    const doc: AppointmentDocument = {
+      _id: fields._id ?? new ObjectId(),
+      ...fields,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await getAppointmentsCollection().insertOne(doc, sessionOption(session));
+    return doc;
+  },
+
   async findMany(
     filter: Filter<AppointmentDocument>,
     options?: { sort?: Sort; skip?: number; limit?: number },
+    session?: ClientSession,
   ): Promise<AppointmentDocument[]> {
     let cursor = getAppointmentsCollection()
-      .find(filter)
+      .find(filter, sessionOption(session))
       .sort(options?.sort ?? { createdAt: -1, _id: -1 });
 
     if (typeof options?.skip === "number" && options.skip > 0) {
@@ -95,13 +122,42 @@ export const appointmentModel = {
     return cursor.toArray();
   },
 
-  async count(filter: Filter<AppointmentDocument>): Promise<number> {
-    return getAppointmentsCollection().countDocuments(filter);
+  async count(
+    filter: Filter<AppointmentDocument>,
+    session?: ClientSession,
+  ): Promise<number> {
+    return getAppointmentsCollection().countDocuments(filter, sessionOption(session));
   },
 
-  async findById(id: string): Promise<AppointmentDocument | null> {
+  async findById(id: string, session?: ClientSession): Promise<AppointmentDocument | null> {
     if (!ObjectId.isValid(id)) return null;
-    return getAppointmentsCollection().findOne({ _id: new ObjectId(id) });
+    return getAppointmentsCollection().findOne({ _id: new ObjectId(id) }, sessionOption(session));
+  },
+
+  /**
+   * Atomically updates an appointment only when the caller-supplied precondition filter still holds.
+   * When unsetSlotId is true, removes slotId so sparse unique slotId indexes do not block rebooking a
+   * released slot.
+   */
+  async transitionById(
+    id: string,
+    filter: Filter<AppointmentDocument>,
+    set: Partial<AppointmentDocument>,
+    session?: ClientSession,
+    unsetSlotId = false,
+  ): Promise<AppointmentDocument | null> {
+    if (!ObjectId.isValid(id)) return null;
+    const update: UpdateFilter<AppointmentDocument> = {
+      $set: { ...set, updatedAt: new Date() },
+    };
+    if (unsetSlotId) {
+      update.$unset = { slotId: "" };
+    }
+    return getAppointmentsCollection().findOneAndUpdate(
+      { ...filter, _id: new ObjectId(id) },
+      update,
+      { returnDocument: "after", ...sessionOption(session) },
+    );
   },
 
   /**

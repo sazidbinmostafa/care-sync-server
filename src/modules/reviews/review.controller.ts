@@ -34,6 +34,24 @@ export const reviewController = {
     }
   },
 
+  async listRecentPublic(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const { reviews, summary, pagination } = await reviewService.listRecentPublic(
+        queryObject(req),
+      );
+      res.status(200).json({
+        ...sendSuccess(reviews, "Recent reviews retrieved successfully"),
+        reviews,
+        summary,
+        ratingSummary: summary,
+        pagination,
+        meta: pagination,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
   async listDoctorReviews(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const doctorId = String(req.params.doctorId ?? req.params.id ?? "");

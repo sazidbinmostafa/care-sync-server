@@ -150,6 +150,50 @@ export const slotModel = {
     );
   },
 
+  /**
+   * Atomically claims an available future slot for a new appointment.
+   * Only succeeds when the slot is still available and starts in the future.
+   */
+  async bookAvailableSlot(
+    id: string,
+    appointmentId: string,
+    session?: ClientSession,
+  ): Promise<SlotDocument | null> {
+    if (!ObjectId.isValid(id)) return null;
+    const now = new Date();
+    return getSlotsCollection().findOneAndUpdate(
+      { _id: new ObjectId(id), status: "available", startAt: { $gt: now } },
+      {
+        $set: {
+          status: "booked",
+          appointmentId,
+          holdExpiresAt: null,
+          updatedAt: now,
+        },
+      },
+      { returnDocument: "after", ...sessionOption(session) },
+    );
+  },
+
+  /**
+   * Releases a booked/held slot back to available and clears its appointment reference.
+   * Never unblocks a manually blocked slot or alters an already available slot.
+   */
+  async releaseSlotForAppointment(
+    id: string,
+    session?: ClientSession,
+  ): Promise<SlotDocument | null> {
+    if (!ObjectId.isValid(id)) return null;
+    return getSlotsCollection().findOneAndUpdate(
+      { _id: new ObjectId(id), status: { $in: ["booked", "held"] } },
+      {
+        $set: { status: "available", holdExpiresAt: null, updatedAt: new Date() },
+        $unset: { appointmentId: "" },
+      },
+      { returnDocument: "after", ...sessionOption(session) },
+    );
+  },
+
   async deleteById(id: string, session?: ClientSession): Promise<boolean> {
     if (!ObjectId.isValid(id)) return false;
     const result = await getSlotsCollection().deleteOne(

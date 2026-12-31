@@ -13,6 +13,26 @@ function roundRating(value: number | null | undefined): number {
 }
 
 export const analyticsService = {
+  async getPublicStats() {
+    const blockedUserIds = await doctorModel.findBlockedUserIds();
+    const stats = await analyticsModel.getPublicPlatformStats(blockedUserIds);
+    const averageRating = roundRating(stats.averageRating);
+
+    return {
+      activeDepartments: stats.activeDepartments,
+      departments: stats.activeDepartments,
+      approvedDoctors: stats.approvedDoctors,
+      verifiedDoctors: stats.approvedDoctors,
+      totalDoctors: stats.approvedDoctors,
+      totalAppointments: stats.totalAppointments,
+      completedAppointments: stats.completedAppointments,
+      totalReviews: stats.totalReviews,
+      reviewCount: stats.totalReviews,
+      averageRating,
+      currency: "BDT",
+    };
+  },
+
   async getOperatorAnalytics(userId: string) {
     if (!userId) {
       throw new AppError(401, "Unauthorized");

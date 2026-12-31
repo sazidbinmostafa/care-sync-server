@@ -39,9 +39,16 @@ export type PaymentDocument = {
   amount?: number;
   currency?: string;
   status?: string;
+  paymentStatus?: string;
+  verified?: boolean;
   provider?: string;
   paidAt?: Date;
   verifiedAt?: Date;
+  invoice?: {
+    invoiceNumber?: string;
+    invoiceUrl?: string;
+    generatedAt?: Date | string;
+  };
   createdAt?: Date;
   updatedAt?: Date;
 };
@@ -59,8 +66,11 @@ export const SAFE_PAYMENT_PROJECTION = {
   amount: 1,
   currency: 1,
   status: 1,
+  paymentStatus: 1,
+  verified: 1,
   provider: 1,
   paidAt: 1,
+  invoice: 1,
   verifiedAt: 1,
   createdAt: 1,
   updatedAt: 1,

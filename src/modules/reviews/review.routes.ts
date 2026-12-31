@@ -14,5 +14,8 @@ reviewRouter.post(
   reviewController.createReview,
 );
 
+// Public recent reviews across verified, active doctors.
+reviewRouter.get("/reviews", reviewController.listRecentPublic);
+
 // Public paginated reviews for a doctor.
 reviewRouter.get("/doctors/:doctorId/reviews", reviewController.listDoctorReviews);

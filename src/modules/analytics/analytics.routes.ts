@@ -5,6 +5,8 @@ import { analyticsController } from "./analytics.controller.ts";
 
 export const analyticsRouter = Router();
 
+analyticsRouter.get("/public", analyticsController.getPublicStats);
+
 analyticsRouter.get(
   "/operator",
   authenticate,

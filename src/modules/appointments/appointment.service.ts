@@ -1,15 +1,31 @@
-import { ObjectId, type Filter } from "mongodb";
+import { ObjectId, type ClientSession, type Filter, type Sort } from "mongodb";
 import { AppError } from "../../utils/app-error.ts";
 import { hasControlCharacters } from "../../utils/helpers.ts";
-import { doctorModel } from "../doctors/doctor.model.ts";
+import { type UserRole } from "../../middlewares/authenticate.ts";
+import { doctorModel, type DoctorProfileDocument } from "../doctors/doctor.model.ts";
 import { paymentModel } from "../payments/payment.model.ts";
 import { toSafePaymentDto } from "../payments/payment.service.ts";
+import { slotModel } from "../slots/slot.model.ts";
+import { runSerializedDoctorWrite } from "../slots/slot.service.ts";
 import {
   appointmentModel,
   type AppointmentDocument,
   type DoctorSummaryRecord,
   type PatientSummaryRecord,
 } from "./appointment.model.ts";
+
+const REASON_MAX_LENGTH = 500;
+
+const OPERATOR_TRANSITIONS: Record<
+  "confirmed" | "rejected" | "completed",
+  { from: readonly string[]; verb: string }
+> = {
+  confirmed: { from: ["pending"], verb: "confirm" },
+  rejected: { from: ["pending"], verb: "reject" },
+  completed: { from: ["confirmed"], verb: "complete" },
+};
+
+export type OperatorTargetStatus = keyof typeof OPERATOR_TRANSITIONS;
 
 export const APPOINTMENT_STATUS_VALUES = [
   "pending",
@@ -173,6 +189,9 @@ function toAppointmentDto(
           ? doc.consultationMode
           : null,
     reason: typeof doc.reason === "string" ? doc.reason : null,
+    cancellationReason:
+      typeof doc.cancellationReason === "string" ? doc.cancellationReason : null,
+    rejectionReason: typeof doc.rejectionReason === "string" ? doc.rejectionReason : null,
     patient: patient
       ? {
           id: patient.userId,
@@ -342,10 +361,7 @@ export const appointmentService = {
   },
 
   async getAdminById(idOrObjectId: string) {
-    const trimmed = String(idOrObjectId ?? "").trim();
-    if (!trimmed || trimmed.length > 64 || hasControlCharacters(trimmed)) {
-      throw badRequest("Invalid appointment id", { field: "appointmentId" });
-    }
+    const trimmed = validateAppointmentIdParam(idOrObjectId);
     const doc = await appointmentModel.findById(trimmed);
     if (!doc) {
       throw new AppError(404, "Appointment not found");
@@ -353,4 +369,493 @@ export const appointmentService = {
     const [enriched] = await enrichAppointments([doc]);
     return enriched;
   },
+
+  /**
+   * Patient booking from a real operator-created available slot.
+   * Atomically claims the slot (status -> booked) and inserts a pending/unpaid appointment.
+   * Never trusts client-supplied doctorId, patientId, consultationFee, or status.
+   */
+  async bookForPatient(actor: { id: string; role: UserRole }, body: unknown) {
+    if (!actor?.id) throw new AppError(401, "Unauthorized");
+    if (actor.role !== "patient") {
+      throw new AppError(403, "Only patients can book appointments");
+    }
+
+    const record = assertBodyObject(body);
+    const rawSlotId = record.slotId;
+    if (typeof rawSlotId !== "string" || !ObjectId.isValid(rawSlotId.trim())) {
+      throw badRequest("slotId must be a valid slot id", { field: "slotId" });
+    }
+    const slotId = rawSlotId.trim();
+    const reason = parseOptionalReason(record.reason, "reason");
+
+    const slot = await slotModel.findById(slotId);
+    if (!slot) throw new AppError(404, "Slot not found");
+
+    const doctor = await doctorModel.findById(slot.doctorId);
+    assertDoctorAcceptingBookings(doctor);
+    const owner = await doctorModel.findUserById(doctor.userId);
+    if (owner?.isBlocked) {
+      throw new AppError(409, "Doctor is not currently accepting bookings");
+    }
+
+    if (slot.status !== "available") {
+      throw new AppError(409, "This slot is no longer available");
+    }
+    if (slot.startAt.getTime() <= Date.now()) {
+      throw badRequest("Cannot book a slot in the past", { field: "slotId" });
+    }
+
+    const doctorProfileId = doctor._id.toString();
+    const patientRefFilter = buildRefInFilter("patientId", [actor.id]);
+    const doctorRefFilter = buildRefInFilter("doctorId", [doctorProfileId, doctor.userId]);
+    const appointmentObjectId = new ObjectId();
+
+    let created: AppointmentDocument;
+    try {
+      created = await runSerializedDoctorWrite(
+        doctorProfileId,
+        async (session: ClientSession | undefined) => {
+          await slotModel.acquireDoctorScheduleLock(doctorProfileId, session);
+
+          const currentSlot = await slotModel.findById(slotId, session);
+          if (!currentSlot || currentSlot.status !== "available") {
+            throw new AppError(409, "This slot is no longer available");
+          }
+          if (currentSlot.startAt.getTime() <= Date.now()) {
+            throw badRequest("Cannot book a slot in the past", { field: "slotId" });
+          }
+
+          const activeForSlot = await slotModel.findAppointmentsBySlotId(slotId, session);
+          if (activeForSlot.length > 0) {
+            throw new AppError(409, "This slot has already been booked");
+          }
+
+          const overlapFilter: Filter<AppointmentDocument> = {
+            $and: [
+              patientRefFilter,
+              doctorRefFilter,
+              { status: { $nin: ["cancelled", "rejected", "expired"] } },
+              {
+                $or: [
+                  { startAt: { $lt: currentSlot.endAt }, endAt: { $gt: currentSlot.startAt } },
+                  {
+                    appointmentDate: currentSlot.date,
+                    startTime: currentSlot.startTime,
+                  },
+                ],
+              },
+            ],
+          };
+          const overlappingCount = await appointmentModel.count(overlapFilter, session);
+          if (overlappingCount > 0) {
+            throw new AppError(
+              409,
+              "You already have an active appointment for this doctor at this time",
+            );
+          }
+
+          const claimed = await slotModel.bookAvailableSlot(
+            slotId,
+            appointmentObjectId.toString(),
+            session,
+          );
+          if (!claimed) {
+            throw new AppError(409, "This slot is no longer available");
+          }
+
+          try {
+            return await appointmentModel.insert(
+              {
+                _id: appointmentObjectId,
+                patientId: actor.id,
+                doctorId: doctorProfileId,
+                slotId,
+                status: "pending",
+                paymentStatus: "unpaid",
+                consultationFee: currentSlot.consultationFee,
+                currency: "BDT",
+                appointmentDate: currentSlot.date,
+                startTime: currentSlot.startTime,
+                endTime: currentSlot.endTime,
+                startAt: currentSlot.startAt,
+                endAt: currentSlot.endAt,
+                consultationType: currentSlot.consultationMode,
+                consultationMode: currentSlot.consultationMode,
+                ...(reason ? { reason } : {}),
+              },
+              session,
+            );
+          } catch (insertError) {
+            // Non-transactional fallback (standalone MongoDB): release the claimed slot on failure.
+            if (!session) {
+              await slotModel.releaseSlotForAppointment(slotId);
+            }
+            throw insertError;
+          }
+        },
+      );
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        throw new AppError(409, "This slot has already been booked");
+      }
+      throw error;
+    }
+
+    const [enriched] = await enrichAppointments([created]);
+    return enriched;
+  },
+
+  async listForPatient(userId: string, rawQuery: Record<string, unknown>) {
+    if (!userId) throw new AppError(401, "Unauthorized");
+    const query = sanitizeQueryObject(rawQuery);
+    const filter = await buildAdminAppointmentFilter(query);
+    const scopedFilter: Filter<AppointmentDocument> = {
+      $and: [filter, buildRefInFilter("patientId", [userId])],
+    };
+    return listScopedAppointments(scopedFilter, query);
+  },
+
+  async listForOperator(userId: string, rawQuery: Record<string, unknown>) {
+    if (!userId) throw new AppError(401, "Unauthorized");
+    const query = sanitizeQueryObject(rawQuery);
+    const page = parsePositiveInt(query.page, "page", 1, 1_000_000);
+    const limit = parsePositiveInt(query.limit, "limit", 20, 100);
+
+    const doctor = await doctorModel.findByUserId(userId);
+    if (!doctor) {
+      return { appointments: [], pagination: buildPagination(page, limit, 0) };
+    }
+
+    // Strip any client doctorId so operators can never widen scope beyond their own profile.
+    const filter = await buildAdminAppointmentFilter({ ...query, doctorId: undefined });
+    const scopedFilter: Filter<AppointmentDocument> = {
+      $and: [
+        filter,
+        buildRefInFilter("doctorId", [doctor._id.toString(), doctor.userId]),
+      ],
+    };
+    return listScopedAppointments(scopedFilter, query, page, limit);
+  },
+
+  async getForActor(actor: { id: string; role: UserRole }, id: string) {
+    if (!actor?.id) throw new AppError(401, "Unauthorized");
+    const trimmed = validateAppointmentIdParam(id);
+    const doc = await appointmentModel.findById(trimmed);
+    if (!doc) throw new AppError(404, "Appointment not found");
+
+    if (actor.role !== "admin") {
+      if (actor.role === "patient") {
+        if (refString(doc.patientId) !== actor.id) {
+          throw new AppError(404, "Appointment not found");
+        }
+      } else if (actor.role === "operator") {
+        const doctor = await doctorModel.findByUserId(actor.id);
+        const docDoctorId = refString(doc.doctorId);
+        const owns =
+          doctor !== null &&
+          (docDoctorId === doctor._id.toString() || docDoctorId === doctor.userId);
+        if (!owns) throw new AppError(404, "Appointment not found");
+      } else {
+        throw new AppError(403, "Forbidden");
+      }
+    }
+
+    const [enriched] = await enrichAppointments([doc]);
+    return enriched;
+  },
+
+  async cancelForPatient(
+    userId: string,
+    appointmentIdParam: string,
+    body?: unknown,
+  ) {
+    if (!userId) throw new AppError(401, "Unauthorized");
+    const appointmentId = validateAppointmentIdParam(appointmentIdParam);
+    const record = body === undefined || body === null ? {} : assertBodyObject(body);
+    const reason = parseOptionalReason(
+      record.reason !== undefined ? record.reason : record.cancellationReason,
+      "reason",
+    );
+
+    const existing = await appointmentModel.findById(appointmentId);
+    if (!existing) throw new AppError(404, "Appointment not found");
+    if (refString(existing.patientId) !== userId) {
+      throw new AppError(403, "You can only cancel your own appointments");
+    }
+    const currentStatus = existing.status || "pending";
+    if (!["pending", "confirmed"].includes(currentStatus)) {
+      throw new AppError(
+        409,
+        `Cannot cancel an appointment with status '${currentStatus}'`,
+      );
+    }
+
+    const payments = await paymentModel.findSafeByAppointmentIds([appointmentId]);
+    const hasVerifiedPaid = payments.some(
+      (p) => (p.status ?? p.paymentStatus) === "paid" && p.verified !== false,
+    );
+    if (hasVerifiedPaid || existing.paymentStatus === "paid") {
+      throw new AppError(
+        409,
+        "Paid appointments cannot be cancelled online without refund processing",
+      );
+    }
+
+    const doctorRef = refString(existing.doctorId);
+    const lockKey = ObjectId.isValid(doctorRef) ? doctorRef : null;
+
+    const execute = async (session?: ClientSession) => {
+      const current = await appointmentModel.findById(appointmentId, session);
+      if (!current || refString(current.patientId) !== userId) {
+        throw new AppError(404, "Appointment not found");
+      }
+      if (!["pending", "confirmed"].includes(current.status || "pending")) {
+        throw new AppError(
+          409,
+          `Cannot cancel an appointment with status '${current.status || "pending"}'`,
+        );
+      }
+
+      const slotId = refString(current.slotId);
+      const updated = await appointmentModel.transitionById(
+        appointmentId,
+        { status: { $in: ["pending", "confirmed"] } },
+        {
+          status: "cancelled",
+          ...(reason ? { cancellationReason: reason } : {}),
+          ...(slotId ? { releasedSlotId: slotId } : {}),
+        },
+        session,
+        true,
+      );
+      if (!updated) {
+        throw new AppError(409, "Appointment status changed; refresh and try again");
+      }
+
+      if (slotId) {
+        await slotModel.releaseSlotForAppointment(slotId, session);
+      }
+      return updated;
+    };
+
+    const updated = lockKey
+      ? await runSerializedDoctorWrite(lockKey, async (session) => {
+          await slotModel.acquireDoctorScheduleLock(lockKey, session);
+          return execute(session);
+        })
+      : await execute();
+
+    const [enriched] = await enrichAppointments([updated]);
+    return enriched;
+  },
+
+  async changeStatusForOperator(
+    userId: string,
+    appointmentIdParam: string,
+    targetStatus: OperatorTargetStatus,
+    body?: unknown,
+  ) {
+    if (!userId) throw new AppError(401, "Unauthorized");
+    if (!Object.prototype.hasOwnProperty.call(OPERATOR_TRANSITIONS, targetStatus)) {
+      throw badRequest("status must be one of confirmed, rejected, completed", {
+        field: "status",
+      });
+    }
+    const appointmentId = validateAppointmentIdParam(appointmentIdParam);
+    const record = body === undefined || body === null ? {} : assertBodyObject(body);
+    const reason =
+      targetStatus === "rejected"
+        ? parseOptionalReason(record.reason, "reason")
+        : undefined;
+
+    const doctor = await doctorModel.findByUserId(userId);
+    if (!doctor) throw new AppError(404, "Doctor profile not found");
+
+    const doctorProfileId = doctor._id.toString();
+    const transition = OPERATOR_TRANSITIONS[targetStatus];
+
+    const updated = await runSerializedDoctorWrite(
+      doctorProfileId,
+      async (session: ClientSession | undefined) => {
+        await slotModel.acquireDoctorScheduleLock(doctorProfileId, session);
+
+        const current = await appointmentModel.findById(appointmentId, session);
+        if (!current) throw new AppError(404, "Appointment not found");
+        const docDoctorId = refString(current.doctorId);
+        if (docDoctorId !== doctorProfileId && docDoctorId !== doctor.userId) {
+          throw new AppError(
+            403,
+            "You can only manage appointments for your own doctor profile",
+          );
+        }
+
+        const currentStatus = current.status || "pending";
+        if (!transition.from.includes(currentStatus)) {
+          throw new AppError(
+            409,
+            `Cannot ${transition.verb} an appointment with status '${currentStatus}'`,
+          );
+        }
+
+        if (targetStatus === "rejected") {
+          if (current.paymentStatus === "paid") {
+            throw new AppError(
+              409,
+              "Paid appointments cannot be rejected without refund processing",
+            );
+          }
+          const slotId = refString(current.slotId);
+          const next = await appointmentModel.transitionById(
+            appointmentId,
+            { status: { $in: [...transition.from] } },
+            {
+              status: "rejected",
+              ...(reason ? { rejectionReason: reason } : {}),
+              ...(slotId ? { releasedSlotId: slotId } : {}),
+            },
+            session,
+            true,
+          );
+          if (!next) {
+            throw new AppError(409, "Appointment status changed; refresh and try again");
+          }
+          if (slotId) {
+            await slotModel.releaseSlotForAppointment(slotId, session);
+          }
+          return next;
+        }
+
+        const next = await appointmentModel.transitionById(
+          appointmentId,
+          { status: { $in: [...transition.from] } },
+          { status: targetStatus },
+          session,
+          false,
+        );
+        if (!next) {
+          throw new AppError(409, "Appointment status changed; refresh and try again");
+        }
+        return next;
+      },
+    );
+
+    const [enriched] = await enrichAppointments([updated]);
+    return enriched;
+  },
 };
+
+function assertBodyObject(body: unknown): Record<string, unknown> {
+  if (body === null || body === undefined) return {};
+  if (typeof body !== "object" || Array.isArray(body)) {
+    throw badRequest("Request body must be a JSON object");
+  }
+  return body as Record<string, unknown>;
+}
+
+function sanitizeQueryObject(rawQuery: Record<string, unknown>): Record<string, unknown> {
+  return rawQuery !== null && typeof rawQuery === "object" && !Array.isArray(rawQuery)
+    ? rawQuery
+    : {};
+}
+
+function validateAppointmentIdParam(value: unknown): string {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed || trimmed.length > 64 || hasControlCharacters(trimmed)) {
+    throw badRequest("Invalid appointment id", { field: "appointmentId" });
+  }
+  return trimmed;
+}
+
+function parseOptionalReason(value: unknown, field: string): string | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string") {
+    throw badRequest(`${field} must be a string`, { field });
+  }
+  const normalized = value.replace(/\r\n?/g, "\n").trim();
+  if (normalized.length > REASON_MAX_LENGTH) {
+    throw badRequest(`${field} must be at most ${REASON_MAX_LENGTH} characters`, {
+      field,
+    });
+  }
+  if (hasControlCharacters(normalized, true)) {
+    throw badRequest(`${field} contains invalid characters`, { field });
+  }
+  return normalized || undefined;
+}
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === 11000
+  );
+}
+
+function buildRefInFilter(
+  field: "doctorId" | "patientId",
+  ids: string[],
+): Filter<AppointmentDocument> {
+  const values: Array<string | ObjectId> = [];
+  for (const raw of ids) {
+    const trimmed = String(raw ?? "").trim();
+    if (!trimmed) continue;
+    values.push(trimmed);
+    if (ObjectId.isValid(trimmed)) values.push(new ObjectId(trimmed));
+  }
+  if (values.length === 0) {
+    return { [field]: "__no_matching_reference__" } as Filter<AppointmentDocument>;
+  }
+  return { [field]: { $in: values } } as Filter<AppointmentDocument>;
+}
+
+function assertDoctorAcceptingBookings(
+  doctor: DoctorProfileDocument | null,
+): asserts doctor is DoctorProfileDocument {
+  if (
+    !doctor ||
+    doctor.verificationStatus !== "approved" ||
+    doctor.status !== "approved" ||
+    doctor.isActive !== true
+  ) {
+    throw new AppError(409, "This doctor is not currently accepting bookings");
+  }
+}
+
+function resolveScopedSort(query: Record<string, unknown>): Sort {
+  const sortRaw = firstString(query.sortBy) ?? firstString(query.sort);
+  const field =
+    sortRaw === "startAt" || sortRaw === "appointmentDate" || sortRaw === "createdAt"
+      ? sortRaw
+      : "createdAt";
+  const orderRaw = firstString(query.order) ?? firstString(query.sortOrder);
+  const direction = orderRaw === "asc" ? 1 : -1;
+  return { [field]: direction, _id: direction };
+}
+
+async function listScopedAppointments(
+  scopedFilter: Filter<AppointmentDocument>,
+  query: Record<string, unknown>,
+  parsedPage?: number,
+  parsedLimit?: number,
+) {
+  const page = parsedPage ?? parsePositiveInt(query.page, "page", 1, 1_000_000);
+  const limit = parsedLimit ?? parsePositiveInt(query.limit, "limit", 20, 100);
+  const skip = (page - 1) * limit;
+
+  const [docs, total] = await Promise.all([
+    appointmentModel.findMany(scopedFilter, {
+      sort: resolveScopedSort(query),
+      skip,
+      limit,
+    }),
+    appointmentModel.count(scopedFilter),
+  ]);
+
+  const appointments = await enrichAppointments(docs);
+  return {
+    appointments,
+    pagination: buildPagination(page, limit, total),
+  };
+}

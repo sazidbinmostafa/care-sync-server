@@ -249,4 +249,90 @@ export const reviewService = {
       },
     };
   },
+
+  async listRecentPublic(query: Record<string, unknown>) {
+    const page = parsePositiveIntParam(query.page, "page", 1, 1_000_000);
+    const limit = parsePositiveIntParam(query.limit, "limit", 6, 24);
+    const skip = (page - 1) * limit;
+
+    const [candidates, blockedUserIds] = await Promise.all([
+      doctorModel.findMany(
+        { verificationStatus: "approved", status: "approved", isActive: true },
+        { limit: 1000 },
+      ),
+      doctorModel.findBlockedUserIds(),
+    ]);
+    const blockedSet = new Set(blockedUserIds);
+
+    const discoverableDoctors = candidates.filter((doc) => !blockedSet.has(doc.userId));
+    const doctorById = new Map<string, (typeof discoverableDoctors)[number]>();
+    const reviewDoctorIds: string[] = [];
+    for (const doc of discoverableDoctors) {
+      const canonicalId = doc._id.toString();
+      doctorById.set(canonicalId, doc);
+      reviewDoctorIds.push(canonicalId);
+      if (doc.userId) {
+        doctorById.set(doc.userId, doc);
+        reviewDoctorIds.push(doc.userId);
+      }
+    }
+
+    const uniqueReviewDoctorIds = [...new Set(reviewDoctorIds)];
+    if (uniqueReviewDoctorIds.length === 0) {
+      return {
+        reviews: [],
+        summary: buildRatingSummaryDto(emptyRatingSummary()),
+        pagination: {
+          page,
+          limit,
+          skip,
+          total: 0,
+          totalPages: 0,
+          hasNextPage: false,
+          hasPrevPage: false,
+        },
+      };
+    }
+
+    const [docs, total, summary] = await Promise.all([
+      reviewModel.findByDoctorIds(uniqueReviewDoctorIds, { skip, limit }),
+      reviewModel.countByDoctorIds(uniqueReviewDoctorIds),
+      reviewModel.getOverallSummaryForDoctors(uniqueReviewDoctorIds),
+    ]);
+
+    const displays = await reviewModel.findReviewerDisplays(docs.map((doc) => doc.patientId));
+    const displayByUserId = new Map(displays.map((d) => [d.userId, d]));
+
+    const reviews = docs.map((doc) => {
+      const doctor = doctorById.get(doc.doctorId) ?? null;
+      return {
+        ...toPublicReviewDto(doc, displayByUserId.get(doc.patientId)),
+        doctor: doctor
+          ? {
+              id: doctor._id.toString(),
+              fullName: doctor.fullName,
+              name: doctor.fullName,
+              specialization: doctor.specialization,
+              specialty: doctor.specialization,
+              department: doctor.department,
+              profileImage: doctor.profileImage || "",
+            }
+          : null,
+      };
+    });
+
+    return {
+      reviews,
+      summary: buildRatingSummaryDto(summary),
+      pagination: {
+        page,
+        limit,
+        skip,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+        hasNextPage: page * limit < total,
+        hasPrevPage: page > 1,
+      },
+    };
+  },
 };

@@ -14,6 +14,15 @@ export const analyticsController = {
     }
   },
 
+  async getPublicStats(_req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const stats = await analyticsService.getPublicStats();
+      res.status(200).json(sendSuccess(stats, "Public platform statistics retrieved successfully"));
+    } catch (error) {
+      next(error);
+    }
+  },
+
   async getAdminAnalytics(_req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const analytics = await analyticsService.getAdminAnalytics();
