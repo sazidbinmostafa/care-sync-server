@@ -33,6 +33,10 @@ export type PaymentDocument = {
   _id: ObjectId;
   transactionId?: string;
   providerTransactionId?: string;
+  valId?: string;
+  bankTranId?: string;
+  sessionKey?: string;
+  cardType?: string;
   appointmentId?: string | ObjectId;
   patientId?: string | ObjectId;
   doctorId?: string | ObjectId;
@@ -127,5 +131,110 @@ export const paymentModel = {
         { projection: SAFE_PAYMENT_PROJECTION },
       )
       .toArray();
+  },
+
+  async findByTransactionId(transactionId: string): Promise<PaymentDocument | null> {
+    if (!transactionId) return null;
+    return getPaymentsCollection().findOne({ transactionId });
+  },
+
+  async findByAppointmentId(appointmentId: string): Promise<PaymentDocument | null> {
+    if (!appointmentId) return null;
+    const or: Filter<PaymentDocument>[] = [{ appointmentId }];
+    if (ObjectId.isValid(appointmentId)) {
+      or.push({ appointmentId: new ObjectId(appointmentId) });
+    }
+    return getPaymentsCollection().findOne({ $or: or });
+  },
+
+  async upsertInitiated(input: {
+    appointmentId: string;
+    patientId: string;
+    doctorId: string;
+    amount: number;
+    currency: string;
+    transactionId: string;
+    sessionKey?: string | null;
+    provider?: string;
+  }): Promise<PaymentDocument> {
+    const now = new Date();
+    const doc = await getPaymentsCollection().findOneAndUpdate(
+      { appointmentId: input.appointmentId, verified: { $ne: true }, status: { $ne: "paid" } },
+      {
+        $setOnInsert: {
+          _id: new ObjectId(),
+          appointmentId: input.appointmentId,
+          patientId: input.patientId,
+          doctorId: input.doctorId,
+          createdAt: now,
+        },
+        $set: {
+          transactionId: input.transactionId,
+          amount: input.amount,
+          currency: input.currency,
+          status: "initiated",
+          paymentStatus: "initiated",
+          verified: false,
+          provider: input.provider ?? "sslcommerz",
+          sessionKey: input.sessionKey ?? undefined,
+          updatedAt: now,
+        },
+      },
+      { upsert: true, returnDocument: "after" },
+    );
+    if (!doc) {
+      throw new Error("Failed to create payment initiation record");
+    }
+    return doc;
+  },
+
+  async markVerifiedPaid(input: {
+    paymentId: ObjectId;
+    valId: string;
+    bankTranId?: string | null;
+    cardType?: string | null;
+    invoiceNumber: string;
+  }): Promise<PaymentDocument | null> {
+    const now = new Date();
+    return getPaymentsCollection().findOneAndUpdate(
+      { _id: input.paymentId, status: { $ne: "paid" } },
+      {
+        $set: {
+          status: "paid",
+          paymentStatus: "paid",
+          verified: true,
+          valId: input.valId,
+          providerTransactionId: input.bankTranId ?? input.valId,
+          bankTranId: input.bankTranId ?? undefined,
+          cardType: input.cardType ?? undefined,
+          paidAt: now,
+          verifiedAt: now,
+          invoice: {
+            invoiceNumber: input.invoiceNumber,
+            generatedAt: now,
+          },
+          updatedAt: now,
+        },
+      },
+      { returnDocument: "after" },
+    );
+  },
+
+  async markFailedIfNotPaid(
+    paymentId: ObjectId,
+    nextStatus: "failed" | "pending",
+  ): Promise<PaymentDocument | null> {
+    return getPaymentsCollection().findOneAndUpdate(
+      { _id: paymentId, status: { $ne: "paid" }, verified: { $ne: true } },
+      {
+        $set: {
+          status: nextStatus,
+          paymentStatus: nextStatus,
+          verified: false,
+          updatedAt: new Date(),
+        },
+      },
+      { returnDocument: "after" },
+    );
   },
 };

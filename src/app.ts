@@ -7,6 +7,7 @@ import { notFound } from "./middlewares/not-found.ts";
 import { adminRouter } from "./modules/admin/admin.routes.ts";
 import { analyticsRouter } from "./modules/analytics/analytics.routes.ts";
 import { appointmentRouter } from "./modules/appointments/appointment.routes.ts";
+import { assistantRouter } from "./modules/assistant/assistant.routes.ts";
 import { departmentRouter } from "./modules/departments/department.routes.ts";
 import { doctorRouter } from "./modules/doctors/doctor.routes.ts";
 import { paymentRouter } from "./modules/payments/payment.routes.ts";
@@ -58,6 +59,7 @@ app.use(`${API_PREFIX}/admin`, adminRouter);
 app.use(`${API_PREFIX}/analytics`, analyticsRouter);
 app.use(`${API_PREFIX}/appointments`, appointmentRouter);
 app.use(`${API_PREFIX}/payments`, paymentRouter);
+app.use(`${API_PREFIX}/assistant`, assistantRouter);
 // Review endpoints: POST /appointments/:appointmentId/reviews and GET /doctors/:doctorId/reviews.
 app.use(API_PREFIX, reviewRouter);
 

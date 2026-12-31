@@ -668,4 +668,15 @@ export const analyticsModel = {
       averageRating: Number(reviewRow?.averageRating ?? 0),
     };
   },
+
+  async getAdminDepartmentStats(): Promise<{
+    totalDepartments: number;
+    activeDepartments: number;
+  }> {
+    const [totalDepartments, activeDepartments] = await Promise.all([
+      getCollection(COLLECTIONS.departments).countDocuments({}),
+      getCollection(COLLECTIONS.departments).countDocuments({ isActive: true }),
+    ]);
+    return { totalDepartments, activeDepartments };
+  },
 };

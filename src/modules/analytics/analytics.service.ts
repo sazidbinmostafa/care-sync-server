@@ -109,6 +109,7 @@ export const analyticsService = {
     const [
       userStats,
       doctorStats,
+      departmentStats,
       appointmentStats,
       paymentStats,
       paidRevenue,
@@ -117,6 +118,7 @@ export const analyticsService = {
     ] = await Promise.all([
       analyticsModel.getAdminUserStats(),
       analyticsModel.getAdminDoctorStats(),
+      analyticsModel.getAdminDepartmentStats(),
       analyticsModel.getAdminAppointmentStats(),
       analyticsModel.getAdminPaymentStats(),
       analyticsModel.getAdminVerifiedPaidRevenue(),
@@ -203,6 +205,8 @@ export const analyticsService = {
       activeApprovedDoctors: Number(doctorStats?.activeApprovedDoctors ?? 0),
       totalDoctors: Number(doctorStats?.totalDoctors ?? 0),
       pendingDoctors: Number(doctorStats?.pendingDoctors ?? 0),
+      totalDepartments: Number(departmentStats.totalDepartments ?? 0),
+      activeDepartments: Number(departmentStats.activeDepartments ?? 0),
 
       totalAppointments,
       totalActiveAppointments: activeAppointments,

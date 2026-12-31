@@ -1,6 +1,14 @@
+import { randomBytes } from "node:crypto";
 import { ObjectId, type Filter } from "mongodb";
 import { env } from "../../config/env.ts";
+import { generateInvoicePdfBuffer } from "../../integrations/pdf-invoice.ts";
+import {
+  initSslCommerzSession,
+  isSslCommerzConfigured,
+  validateSslCommerzTransaction,
+} from "../../integrations/sslcommerz.ts";
 import { AppError } from "../../utils/app-error.ts";
+import { API_PREFIX } from "../../utils/constants.ts";
 import { escapeRegex } from "../../utils/helpers.ts";
 import { type UserRole } from "../../middlewares/authenticate.ts";
 import { appointmentModel } from "../appointments/appointment.model.ts";
@@ -418,16 +426,331 @@ export const paymentService = {
   },
 
   getGatewayStatus() {
-    const configured = Boolean(env.sslStoreId && env.sslStorePassword);
+    const configured = isSslCommerzConfigured();
     return {
       provider: "sslcommerz",
       gatewayConfigured: configured,
       onlinePaymentEnabled: configured,
-      pdfInvoiceGenerationEnabled: false,
+      pdfInvoiceGenerationEnabled: true,
+      mode: env.sslIsLive ? "live" : "sandbox",
       currency: "BDT",
       message: configured
-        ? "SSLCommerz online payment is configured."
-        : "Online card payment is not configured on this server. Bookings are saved immediately as unpaid and confirmed by the doctor's operator; invoices appear only for verified paid transactions.",
+        ? `SSLCommerz online payment is configured (${env.sslIsLive ? "live" : "sandbox"} mode).`
+        : "Online payment is not configured on this server. Bookings are saved as unpaid and confirmed by the doctor's operator; PDF invoices are generated only for verified paid transactions.",
     };
+  },
+
+  async initiatePayment(
+    actor: { id: string; role: UserRole; name?: string; email?: string },
+    body: unknown,
+  ) {
+    if (!actor?.id) throw new AppError(401, "Unauthorized");
+    if (actor.role !== "patient") {
+      throw new AppError(403, "Only patients can initiate appointment payments");
+    }
+    if (!isSslCommerzConfigured()) {
+      throw new AppError(
+        503,
+        "Online payment gateway (SSLCommerz) is not configured on this server.",
+      );
+    }
+
+    const record = assertPlainObject(body);
+    const appointmentId = String(record.appointmentId ?? "").trim();
+    if (!ObjectId.isValid(appointmentId)) {
+      throw badRequest("Valid appointmentId is required", { field: "appointmentId" });
+    }
+
+    const appointment = await appointmentModel.findById(appointmentId);
+    if (!appointment) {
+      throw new AppError(404, "Appointment not found");
+    }
+    if (refToString(appointment.patientId) !== actor.id) {
+      throw new AppError(403, "You can only pay for your own appointments");
+    }
+
+    const status = appointment.status || "pending";
+    if (!["pending", "confirmed"].includes(status)) {
+      throw new AppError(
+        409,
+        `Cannot initiate payment for an appointment with status '${status}'`,
+      );
+    }
+
+    const existingPayment = await paymentModel.findByAppointmentId(appointmentId);
+    if (existingPayment && isVerifiedPaid(existingPayment)) {
+      throw new AppError(409, "This appointment has already been paid");
+    }
+    if (appointment.paymentStatus === "paid") {
+      throw new AppError(409, "This appointment has already been paid");
+    }
+
+    const amount = Number(appointment.consultationFee ?? appointment.fee ?? appointment.amount ?? 0);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new AppError(400, "Appointment consultation fee is invalid for online payment");
+    }
+    const currency = (
+      typeof appointment.currency === "string" && appointment.currency.trim()
+        ? appointment.currency.trim()
+        : "BDT"
+    ).toUpperCase();
+
+    const doctorId = refToString(appointment.doctorId) ?? "";
+    const doctor = doctorId ? await doctorModel.findByIdOrUserId(doctorId) : null;
+    const transactionId = `CS-${appointmentId.slice(-6).toUpperCase()}-${Date.now().toString(36).toUpperCase()}-${randomBytes(3).toString("hex").toUpperCase()}`;
+
+    const callbackBase = `${env.serverUrl}${API_PREFIX}/payments/callback`;
+    const session = await initSslCommerzSession({
+      transactionId,
+      amount,
+      currency,
+      successUrl: `${callbackBase}/success`,
+      failUrl: `${callbackBase}/fail`,
+      cancelUrl: `${callbackBase}/cancel`,
+      ipnUrl: `${callbackBase}/ipn`,
+      productName: doctor ? `Consultation - ${doctor.fullName}` : "CareSync Consultation",
+      productCategory: doctor?.department || "Healthcare",
+      customerName: actor.name || "CareSync Patient",
+      customerEmail: actor.email || "patient@caresync.health",
+      appointmentId,
+    });
+
+    const payment = await paymentModel.upsertInitiated({
+      appointmentId,
+      patientId: actor.id,
+      doctorId,
+      amount,
+      currency,
+      transactionId,
+      sessionKey: session.sessionKey,
+      provider: "sslcommerz",
+    });
+
+    await appointmentModel.transitionById(
+      appointmentId,
+      { paymentStatus: { $ne: "paid" } },
+      { paymentStatus: "initiated", paymentId: payment._id.toString() },
+    );
+
+    return {
+      paymentId: payment._id.toString(),
+      appointmentId,
+      transactionId,
+      amount,
+      currency,
+      status: "initiated",
+      gatewayPageUrl: session.gatewayPageUrl,
+    };
+  },
+
+  async verifyAndFinalizeCallback(
+    kind: "success" | "fail" | "cancel" | "ipn",
+    payload: Record<string, unknown>,
+  ): Promise<{
+    outcome: "paid" | "failed" | "cancelled" | "invalid";
+    transactionId: string;
+    appointmentId: string;
+    paymentId: string;
+    message: string;
+  }> {
+    const tranId = firstString(payload.tran_id)?.trim() ?? "";
+    const valId = firstString(payload.val_id)?.trim() ?? "";
+
+    if (!tranId) {
+      return {
+        outcome: "invalid",
+        transactionId: "",
+        appointmentId: "",
+        paymentId: "",
+        message: "Missing transaction reference.",
+      };
+    }
+
+    const payment = await paymentModel.findByTransactionId(tranId);
+    if (!payment) {
+      return {
+        outcome: "invalid",
+        transactionId: tranId,
+        appointmentId: "",
+        paymentId: "",
+        message: "Transaction record not found.",
+      };
+    }
+
+    const appointmentId = refToString(payment.appointmentId) ?? "";
+    const paymentId = payment._id.toString();
+
+    // Idempotency: once verified paid, repeated callbacks always succeed cleanly.
+    if (isVerifiedPaid(payment)) {
+      return {
+        outcome: "paid",
+        transactionId: tranId,
+        appointmentId,
+        paymentId,
+        message: "Payment already verified.",
+      };
+    }
+
+    if (kind === "fail" || kind === "cancel") {
+      await paymentModel.markFailedIfNotPaid(
+        payment._id,
+        kind === "fail" ? "failed" : "pending",
+      );
+      if (appointmentId) {
+        await appointmentModel.transitionById(
+          appointmentId,
+          { paymentStatus: { $ne: "paid" } },
+          { paymentStatus: kind === "fail" ? "failed" : "unpaid" },
+        );
+      }
+      return {
+        outcome: kind === "fail" ? "failed" : "cancelled",
+        transactionId: tranId,
+        appointmentId,
+        paymentId,
+        message: kind === "fail" ? "Payment failed." : "Payment was cancelled.",
+      };
+    }
+
+    // For success / IPN callbacks, NEVER trust redirect payload alone — verify server-to-server.
+    const validation = await validateSslCommerzTransaction(valId);
+    const expectedAmount = Number(payment.amount ?? 0);
+    const expectedCurrency = (payment.currency || "BDT").toUpperCase();
+
+    const amountMatches = Math.abs(validation.amount - expectedAmount) <= 0.01;
+    const currencyMatches = validation.currency.toUpperCase() === expectedCurrency;
+    const tranMatches = validation.transactionId === tranId;
+
+    if (!validation.valid || !tranMatches || !amountMatches || !currencyMatches) {
+      await paymentModel.markFailedIfNotPaid(payment._id, "failed");
+      if (appointmentId) {
+        await appointmentModel.transitionById(
+          appointmentId,
+          { paymentStatus: { $ne: "paid" } },
+          { paymentStatus: "failed" },
+        );
+      }
+      return {
+        outcome: "failed",
+        transactionId: tranId,
+        appointmentId,
+        paymentId,
+        message: validation.errorMessage || "Server-side payment verification failed.",
+      };
+    }
+
+    const invoiceNumber = `INV-${tranId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 40).toUpperCase()}`;
+    await paymentModel.markVerifiedPaid({
+      paymentId: payment._id,
+      valId: validation.valId,
+      bankTranId: validation.bankTranId,
+      cardType: validation.cardType,
+      invoiceNumber,
+    });
+
+    if (appointmentId) {
+      await appointmentModel.transitionById(
+        appointmentId,
+        { status: "pending", paymentStatus: { $ne: "paid" } },
+        { status: "confirmed", paymentStatus: "paid", paymentId },
+      );
+      // Ensure already-confirmed appointments also reflect paid status.
+      await appointmentModel.transitionById(
+        appointmentId,
+        { paymentStatus: { $ne: "paid" } },
+        { paymentStatus: "paid", paymentId },
+      );
+    }
+
+    return {
+      outcome: "paid",
+      transactionId: tranId,
+      appointmentId,
+      paymentId,
+      message: "Payment verified successfully.",
+    };
+  },
+
+  async generateInvoicePdfForActor(
+    actor: { id: string; role: UserRole },
+    paymentId: string,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    if (!actor?.id) throw new AppError(401, "Unauthorized");
+    const doc = await paymentModel.findSafeById(String(paymentId ?? ""));
+    if (!doc) throw new AppError(404, "Payment record not found");
+
+    if (actor.role === "patient") {
+      if (refToString(doc.patientId) !== actor.id) {
+        throw new AppError(403, "You can only access your own invoices");
+      }
+    } else if (actor.role === "operator") {
+      const doctor = await doctorModel.findByUserId(actor.id);
+      const docDoctorId = refToString(doc.doctorId);
+      const owns =
+        doctor !== null &&
+        (docDoctorId === doctor._id.toString() || docDoctorId === doctor.userId);
+      if (!owns) throw new AppError(403, "Forbidden");
+    } else if (actor.role !== "admin") {
+      throw new AppError(403, "Forbidden");
+    }
+
+    if (!isVerifiedPaid(doc)) {
+      throw new AppError(
+        409,
+        "Invoices are only available for verified paid transactions.",
+      );
+    }
+
+    const appointmentId = refToString(doc.appointmentId) ?? "";
+    const patientId = refToString(doc.patientId) ?? "";
+    const doctorId = refToString(doc.doctorId) ?? "";
+
+    const [appointment, patients, doctors] = await Promise.all([
+      appointmentId ? appointmentModel.findById(appointmentId) : Promise.resolve(null),
+      patientId ? appointmentModel.findPatientSummaries([patientId]) : Promise.resolve([]),
+      doctorId ? appointmentModel.findDoctorSummaries([doctorId]) : Promise.resolve([]),
+    ]);
+
+    const patient = patients[0] ?? null;
+    const doctor = doctors[0] ?? null;
+    const invoiceNumber =
+      doc.invoice?.invoiceNumber ||
+      `INV-${(doc.transactionId || doc._id.toString().slice(-8)).replace(/[^A-Za-z0-9-]/g, "").slice(0, 40).toUpperCase()}`;
+
+    const formatReadable = (d?: Date | string | null) => {
+      const iso = toIso(d ?? undefined);
+      if (!iso) return new Date().toLocaleDateString("en-US", { dateStyle: "medium" });
+      return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+    };
+
+    const buffer = await generateInvoicePdfBuffer({
+      invoiceNumber,
+      issuedAt: formatReadable(doc.invoice?.generatedAt ?? doc.verifiedAt ?? doc.paidAt),
+      transactionId: doc.transactionId || doc._id.toString(),
+      provider: doc.provider || "sslcommerz",
+      status: "paid",
+      amount: Number(doc.amount ?? 0),
+      currency: doc.currency || "BDT",
+      patientName: patient?.name || "CareSync Patient",
+      patientEmail: patient?.email || "—",
+      doctorName: doctor?.fullName || "Specialist",
+      doctorSpecialization: doctor?.specialization || "Medical Consultation",
+      department: doctor?.department || "",
+      appointmentId: appointmentId || "—",
+      appointmentDate:
+        typeof appointment?.appointmentDate === "string" ? appointment.appointmentDate : "—",
+      appointmentTime:
+        appointment?.startTime && appointment?.endTime
+          ? `${appointment.startTime} - ${appointment.endTime}`
+          : appointment?.startTime || "—",
+      consultationType:
+        typeof appointment?.consultationType === "string"
+          ? appointment.consultationType
+          : "in-person",
+      paidAt: formatReadable(doc.paidAt ?? doc.verifiedAt),
+    });
+
+    const safeName = invoiceNumber.replace(/[^A-Za-z0-9_-]/g, "");
+    return { buffer, filename: `CareSync-${safeName}.pdf` };
   },
 };
