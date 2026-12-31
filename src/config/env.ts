@@ -52,9 +52,18 @@ export const env = {
 } as const;
 
 export function validateEnv(): void {
-  // Accessing/parsing env above already validates PORT/boolean formats.
-  // Keep runtime requirements minimal for the scaffold; feature modules can enforce their own env.
-  if (!env.clientUrl) {
-    throw new Error("CLIENT_URL is not configured.");
+  const requiredVariables = [
+    "MONGODB_URI",
+    "CLIENT_URL",
+  ] as const;
+
+  const missing = requiredVariables.filter((name) => {
+    return !readEnv(name);
+  });
+
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required environment variables: ${missing.join(", ")}`,
+    );
   }
 }
